@@ -1,0 +1,262 @@
+import tkinter as tk
+from tkinter import messagebox
+import numpy as np
+import skfuzzy as fuzz
+from skfuzzy import control as ctrl
+import random
+import tkintermapview
+import osmnx as ox
+import networkx as nx
+from geopy.geocoders import Photon
+
+def build_fuzzy_system():
+    peak_hour = ctrl.Antecedent(np.arange(0, 11, 1), 'peak_hour')
+    traffic = ctrl.Antecedent(np.arange(0, 11, 1), 'traffic')
+    num_drivers = ctrl.Antecedent(np.arange(0, 11, 1), 'num_drivers')
+    weather = ctrl.Antecedent(np.arange(0, 11, 1), 'weather')
+    surge = ctrl.Consequent(np.arange(1.0, 2.31, 0.01), 'surge')
+
+    for var in [peak_hour, traffic, weather]:
+        var['thap'] = fuzz.trimf(var.universe, [0, 0, 4])
+        var['trung_binh'] = fuzz.trimf(var.universe, [2, 5, 8])
+        var['cao'] = fuzz.trimf(var.universe, [6, 10, 10])
+
+    num_drivers['it'] = fuzz.trimf(num_drivers.universe, [0, 0, 4])
+    num_drivers['trung_binh'] = fuzz.trimf(num_drivers.universe, [2, 5, 8])
+    num_drivers['nhieu'] = fuzz.trimf(num_drivers.universe, [6, 10, 10])
+
+    surge['binh_thuong'] = fuzz.trimf(surge.universe, [1.0, 1.0, 1.3])
+    surge['nhe'] = fuzz.trimf(surge.universe, [1.1, 1.3, 1.6])
+    surge['vua'] = fuzz.trimf(surge.universe, [1.4, 1.6, 1.9])
+    surge['cao'] = fuzz.trimf(surge.universe, [1.7, 2.0, 2.3])
+    surge['rat_cao'] = fuzz.trimf(surge.universe, [2.0, 2.3, 2.3])
+
+    rules = [
+        ctrl.Rule(peak_hour['thap'] & num_drivers['nhieu'], surge['binh_thuong']),
+        ctrl.Rule(traffic['thap'] & num_drivers['nhieu'], surge['binh_thuong']),
+        ctrl.Rule(weather['thap'] & num_drivers['nhieu'], surge['binh_thuong']),
+        ctrl.Rule(peak_hour['trung_binh'] & num_drivers['trung_binh'], surge['nhe']),
+        ctrl.Rule(traffic['trung_binh'] & num_drivers['trung_binh'], surge['nhe']),
+        ctrl.Rule(weather['trung_binh'] & num_drivers['trung_binh'], surge['nhe']),
+        ctrl.Rule(peak_hour['cao'] & num_drivers['it'], surge['cao']),
+        ctrl.Rule(traffic['cao'] & num_drivers['it'], surge['cao']),
+        ctrl.Rule(weather['cao'] & num_drivers['it'], surge['rat_cao']),
+        ctrl.Rule(peak_hour['cao'] & traffic['cao'], surge['rat_cao']),
+        ctrl.Rule(weather['cao'] & traffic['cao'], surge['rat_cao']),
+        ctrl.Rule(peak_hour['trung_binh'] & num_drivers['it'], surge['vua']),
+        ctrl.Rule(weather['trung_binh'] & num_drivers['it'], surge['vua']),
+        ctrl.Rule(num_drivers['nhieu'] & peak_hour['cao'], surge['nhe']),
+        ctrl.Rule(num_drivers['nhieu'] & traffic['cao'], surge['nhe']),
+        ctrl.Rule(num_drivers['nhieu'] & weather['cao'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & peak_hour['cao'], surge['rat_cao']),
+        ctrl.Rule(num_drivers['it'] & traffic['cao'], surge['rat_cao']),
+        ctrl.Rule(num_drivers['it'] & weather['cao'], surge['rat_cao']),
+        ctrl.Rule(num_drivers['it'] & peak_hour['thap'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & traffic['thap'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & weather['thap'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & peak_hour['trung_binh'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & traffic['trung_binh'], surge['binh_thuong']),
+        ctrl.Rule(num_drivers['it'] & weather['trung_binh'], surge['binh_thuong'])
+    ]
+
+    return ctrl.ControlSystemSimulation(ctrl.ControlSystem(rules))
+
+class QPNRideApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("QPN is your best choice!")
+        self.root.geometry("1200x820")
+        self.root.configure(bg="#f8f9fa")
+        self.sim = build_fuzzy_system()
+        
+        self.driver_db = {
+            "Car": [
+                {"name": "Lê Hoàng", "car": "Toyota Vios", "rate": 4.7},
+                {"name": "Trần Minh", "car": "Kia Morning", "rate": 4.6},
+                {"name": "Vũ Hải", "car": "Hyundai Accent", "rate": 4.9},
+                {"name": "Phan Anh", "car": "Honda City", "rate": 4.8},
+                {"name": "Ngô Quốc", "car": "Mitsubishi Xpander", "rate": 4.7},
+                {"name": "Đặng Khôi", "car": "Mazda 3", "rate": 4.9},
+                {"name": "Bùi Tiến", "car": "VinFast VF8", "rate": 5.0},
+                {"name": "Lý Thanh", "car": "Ford Ranger", "rate": 4.6},
+                {"name": "Hoàng Long", "car": "Toyota Innova", "rate": 4.5},
+                {"name": "Mai Đức", "car": "Kia Seltos", "rate": 4.8}],
+            "Bike": [
+                {"name": "Nguyễn Tuấn", "car": "Honda Vision", "rate": 4.9},
+                {"name": "Phạm Đức", "car": "Yamaha Exciter", "rate": 4.8},
+                {"name": "Lê Nam", "car": "Honda AirBlade", "rate": 4.5},
+                {"name": "Trịnh Quang", "car": "Honda SH Mode", "rate": 5.0},
+                {"name": "Đỗ Hùng", "car": "Yamaha Sirius", "rate": 4.6},
+                {"name": "Võ Duy", "car": "Honda Winner X", "rate": 4.7},
+                {"name": "Chu Cường", "car": "VinFast Feliz S", "rate": 4.9},
+                {"name": "Lương Sơn", "car": "Piaggio Liberty", "rate": 4.8},
+                {"name": "Tô Ngọc", "car": "Honda Lead", "rate": 4.7},
+                {"name": "Đoàn Huy", "car": "Yamaha Grande", "rate": 4.9}]
+        }
+        
+        self.left_frame = tk.Frame(self.root, bg="#f8f9fa", width=480)
+        self.left_frame.pack(side="left", fill="y", padx=(0, 10))
+        self.left_frame.pack_propagate(False)
+        
+        self.right_frame = tk.Frame(self.root, bg="white")
+        self.right_frame.pack(side="right", fill="both", expand=True)
+
+        self.setup_ui()
+        self.setup_map()
+
+    def setup_ui(self):
+        header = tk.Frame(self.left_frame, bg="#10b981", pady=15)
+        header.pack(fill="x")
+        tk.Label(header, text="🚗  QPN - ĐỒNG HÀNH CÙNG BẠN TRÊN MỌI NẺO ĐƯỜNG  🚗", 
+                font=("Arial", 11, "bold"), fg="white", bg="#10b981").pack()
+
+        container = tk.Frame(self.left_frame, bg="#f8f9fa", padx=25, pady=10)
+        container.pack(fill="both", expand=True)
+
+        tk.Label(container, text="CHỌN LOẠI XE:", font=("Arial", 10, "bold"), bg="#f8f9fa").pack(anchor="w", pady=(10, 5))
+        self.vehicle_type = tk.StringVar(value="Car")
+        v_frame = tk.Frame(container, bg="#f8f9fa")
+        v_frame.pack(fill="x")
+        tk.Radiobutton(v_frame, text="🚗 Ô tô (Car)", variable=self.vehicle_type, value="Car", 
+                    font=("Arial", 10), bg="#f8f9fa").pack(side="left", padx=10)
+        tk.Radiobutton(v_frame, text="🛵 Xe máy (Bike)", variable=self.vehicle_type, value="Bike", 
+                    font=("Arial", 10), bg="#f8f9fa").pack(side="left", padx=10)
+
+        tk.Label(container, text="📍 Điểm đón:", font=("Arial", 9, "bold"), bg="#f8f9fa").pack(anchor="w", pady=(15, 0))
+        self.ent_start = tk.Entry(container, font=("Arial", 11))
+        self.ent_start.insert(0, "Dinh Độc Lập")
+        self.ent_start.pack(fill="x", pady=5)
+
+        tk.Label(container, text="📍 Điểm đến:", font=("Arial", 9, "bold"), bg="#f8f9fa").pack(anchor="w", pady=(10, 0))
+        self.ent_end = tk.Entry(container, font=("Arial", 11))
+        self.ent_end.insert(0, "Đầm Sen")
+        self.ent_end.pack(fill="x", pady=5)
+
+        tk.Label(container, text="ĐIỀU KIỆN MÔI TRƯỜNG (0-10):", font=("Arial", 10, "bold"), bg="#f8f9fa").pack(anchor="w", pady=(20, 5))
+        self.s_peak = self.create_slider(container, "Giờ cao điểm")
+        self.s_traffic = self.create_slider(container, "Mật độ giao thông")
+        self.s_drivers = self.create_slider(container, "Tài xế sẵn có", 8)
+        self.s_weather = self.create_slider(container, "Thời tiết (Mưa)")
+
+        tk.Button(self.left_frame, text="TÍNH TIỀN & ĐẶT XE", font=("Arial", 12, "bold"), 
+                bg="#10b981", fg="white", command=self.process_booking, pady=12).pack(fill="x", padx=25, pady=20)
+
+        self.res_frame = tk.LabelFrame(self.left_frame, text=" ĐẶT XE THÀNH CÔNG ", bg="white", padx=15, pady=15, font=("Arial", 10, "bold"))
+        self.res_frame.pack(fill="both", padx=25, pady=10)
+
+        self.lbl_price = tk.Label(self.res_frame, text="Tổng cước: --", font=("Arial", 12, "bold"), fg="#059669", bg="white")
+        self.lbl_price.pack(anchor="w")
+
+        self.lbl_driver = tk.Label(self.res_frame, text="Tài xế: --", font=("Arial", 10), justify="left", bg="white")
+        self.lbl_driver.pack(anchor="w", pady=(10, 0))
+
+    def setup_map(self):
+        self.map_widget = tkintermapview.TkinterMapView(self.right_frame, corner_radius=0)
+        self.map_widget.pack(fill="both", expand=True)
+        self.map_widget.set_position(10.7769, 106.7009)
+        self.map_widget.set_zoom(13)
+
+    def create_slider(self, parent, label, default=5):
+        tk.Label(parent, text=label, bg="#f8f9fa", font=("Arial", 9)).pack(anchor="w")
+        s = tk.Scale(parent, from_=0, to=10, orient="horizontal", bg="#f8f9fa", length=400, bd=0)
+        s.set(default)
+        s.pack(pady=(0, 8))
+        return s
+
+    def process_booking(self):
+        try:
+            start_str = self.ent_start.get().strip().lower()
+            end_str = self.ent_end.get().strip().lower()
+
+            known_places = {
+                "dinh độc lập": (10.7769, 106.6953),
+                "đầm sen": (10.7681, 106.6384),
+                "công viên đầm sen": (10.7681, 106.6384),
+                "chợ bến thành": (10.7725, 106.6980),
+                "suối tiên": (10.8631, 106.8016),
+                "sân bay tân sơn nhất": (10.8116, 106.6617)
+            }
+
+            geolocator = Photon(user_agent="qpn_ride_app")
+
+            start_input = self.ent_start.get().strip()
+            if start_input.lower() in known_places:
+                start_pos = known_places[start_input.lower()]
+            else:
+                if "hcm" not in start_input.lower() and "hồ chí minh" not in start_input.lower():
+                    search_query_start = start_input + ", TP.HCM"
+                else:
+                    search_query_start = start_input
+                loc_start = geolocator.geocode(search_query_start)
+                start_pos = (loc_start.latitude, loc_start.longitude) if loc_start else None
+
+            end_input = self.ent_end.get().strip()
+            if end_input.lower() in known_places:
+                end_pos = known_places[end_input.lower()]
+            else:
+                if "hcm" not in end_input.lower() and "hồ chí minh" not in end_input.lower():
+                    search_query_end = end_input + ", TP.HCM"
+                else:
+                    search_query_end = end_input
+                loc_end = geolocator.geocode(search_query_end)
+                end_pos = (loc_end.latitude, loc_end.longitude) if loc_end else None
+
+            if not (start_pos and end_pos):
+                messagebox.showwarning("Cảnh báo", "Không tìm thấy tọa độ. Hãy nhập rõ tên đường, quận.")
+                return
+
+            self.map_widget.delete_all_marker()
+            self.map_widget.delete_all_path()
+            
+            self.map_widget.set_marker(start_pos[0], start_pos[1], text="Điểm đón")
+            self.map_widget.set_marker(end_pos[0], end_pos[1], text="Điểm đến")
+            
+            center_lat = (start_pos[0] + end_pos[0]) / 2
+            center_lon = (start_pos[1] + end_pos[1]) / 2
+            
+            G = ox.graph_from_point((center_lat, center_lon), dist=4000, network_type='drive')
+            
+            orig_node = ox.distance.nearest_nodes(G, start_pos[1], start_pos[0])
+            dest_node = ox.distance.nearest_nodes(G, end_pos[1], end_pos[0])
+            
+            route = nx.shortest_path(G, orig_node, dest_node, weight='length')
+            
+            path_coords = [(G.nodes[node]['y'], G.nodes[node]['x']) for node in route]
+            self.map_widget.set_path(path_coords, color="#f51818", width=4)
+            
+            route_length_m = nx.shortest_path_length(G, orig_node, dest_node, weight='length')
+            dist = round(route_length_m / 1000, 2)
+
+            min_lat, max_lat = min(start_pos[0], end_pos[0]), max(start_pos[0], end_pos[0])
+            min_lon, max_lon = min(start_pos[1], end_pos[1]), max(start_pos[1], end_pos[1])
+            self.map_widget.fit_bounding_box((max_lat + 0.01, min_lon - 0.01), (min_lat - 0.01, max_lon + 0.01))
+
+            self.sim.input['peak_hour'] = self.s_peak.get()
+            self.sim.input['traffic'] = self.s_traffic.get()
+            self.sim.input['num_drivers'] = self.s_drivers.get()
+            self.sim.input['weather'] = self.s_weather.get()
+            self.sim.compute()
+            
+            surge = round(self.sim.output['surge'], 2)
+            v_type = self.vehicle_type.get()
+            
+            base_rate = 15000 if v_type == "Car" else 7000
+            total = dist * base_rate * surge
+            
+            available_drivers = self.driver_db[v_type]
+            driver = random.choice(available_drivers)
+            
+            self.lbl_price.config(text=f"Tổng cước ({v_type}): {int(total):,} VNĐ (x{surge})")
+            self.lbl_driver.config(text=f"Tài xế: {driver['name']}\nPhương tiện: {driver['car']}\nKhoảng cách thực tế: {dist} km | Đánh giá: ★{driver['rate']}")
+            
+            messagebox.showinfo("Thành công", f"Đã kết nối với {v_type} của {driver['name']}")
+            
+        except nx.NetworkXNoPath:
+            messagebox.showerror("Lỗi bản đồ", "OSMnx không thể tìm thấy đường đi giữa 2 điểm này.")
+        except Exception as e:
+            messagebox.showerror("Lỗi", f"Có lỗi xảy ra: {str(e)}")
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = QPNRideApp(root)
+    root.mainloop()
